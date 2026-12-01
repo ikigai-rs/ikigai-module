@@ -65,7 +65,13 @@ name = "ikigai-module"
 # cascade, ledger #3893). Core's types are in this crate's public API, and the 0.3 pin meant
 # `<0.4.0` under 0.x rules, so a consumer on core 0.4 could not use 0.6.x without linking two
 # cores. Breaking for every consumer for that reason alone; the module wire is unchanged.
-version = "0.7.0"
+#
+# 0.8.0: moved to ikigai-core 0.5.7 (the core 0.5 cascade, wave 1, ledger #4609).
+# Core's types are in this crate's public API, and the 0.4 pin meant `<0.5.0` under
+# 0.x rules, so a consumer on core 0.5 could not use 0.7.x without linking two cores. Breaking
+# for every consumer for that reason alone; no API of this crate changed, the module wire is
+# unchanged, and nothing here calls `Invocation::time_left` (0.5.0's one behavior change).
+version = "0.8.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["Brian Sletten <brian.sletten@gmail.com>"]
@@ -112,7 +118,9 @@ keywords = ["ikigai", "roc", "module", "wasm", "plugin"]
 # 0.4.0 = core 0.4.0 (scope opacity, structured denials; the cascade, ledger #3893):
 # `Error::Denied` carries a `Denial`, not a `String`, and a scope is opaque to endpoint code.
 # A new compatible range again: `"0.3.0"` meant `<0.4.0`.
-ikigai-core = "0.4.0"
+#
+# 0.5.7 = the core 0.5 cascade; 0.5.7 = clean reuse on by default.
+ikigai-core = "0.5.7"
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 # A module's card crosses the wire as JSON text inside the postcard frame: core's
@@ -140,6 +148,10 @@ libc = "0.2"
 # module walked bare and through every mount, every report held to the bare one —
 # identical catalog and descriptions, cacheability by thread name, every error type
 # preserved in both directions.
+#
+# 0.16.0 = the core 0.5 cascade: conformance 0.16 links ikigai-core 0.5 (and ikigai-vocab 0.5),
+# so the test build links the same core as the library. With 0.15 the tests did not compile
+# (two cores: `dyn ikigai_core::Space` from 0.5 is not 0.4's `Space`). This caret means <0.17.0.
 #
 # 0.15.0 = the core 0.4.0 sweep (ledger #3893): conformance 0.15 links ikigai-core 0.4, so the
 # test build links the same core as the library. This caret means <0.16.0.
@@ -186,4 +198,4 @@ libc = "0.2"
 # `ModuleSpace::new`, which never asks — so through the latter every statement about a module
 # endpoint named an id the walk could not reach, and the report printed them anyway. The fix
 # is one suite per manifold, not a version floor; the pin is what surfaced it.
-ikigai-conformance = "0.15.0"
+ikigai-conformance = "0.16.0"
