@@ -130,8 +130,13 @@ serde_json = "1"
 # The loopback transport runs the ModuleCall/ModuleReply session over in-memory byte
 # channels: futures for the channels + lock + join!, postcard for the codec (the same
 # postcard framing ikigai-wire uses; `alloc` keeps it wasm-clean).
+# Default features OFF (ledger #4910): postcard's default `heapless-cas` pulls heapless 0.7
+# (RustSec advisories fixed only in heapless >= 0.9.4) and, on targets without native CAS,
+# atomic-polyfill (RUSTSEC-2023-0089) into every consumer. This crate calls only
+# `to_allocvec`, `from_bytes` and `Error`, which need nothing beyond `alloc`; the feature set
+# adds types, not encoding, so the wire bytes are unchanged. ikigai-module-abi does the same.
 futures = "0.3"
-postcard = { version = "1", features = ["alloc"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
 # The session's wire-only mirrors, re-exported as `ikigai_module::abi` and converted to and
 # from this crate's session types. A member of this workspace; the version is what a
 # published ikigai-module resolves, so the abi crate is published first.
