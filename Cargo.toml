@@ -71,7 +71,9 @@ name = "ikigai-module"
 # 0.x rules, so a consumer on core 0.5 could not use 0.7.x without linking two cores. Breaking
 # for every consumer for that reason alone; no API of this crate changed, the module wire is
 # unchanged, and nothing here calls `Invocation::time_left` (0.5.0's one behavior change).
-version = "0.8.0"
+# 0.8.1: postcard without its default features, so heapless and atomic-polyfill drop out of
+# consumers' graphs (ledger #4910). A patch.
+version = "0.8.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["Brian Sletten <brian.sletten@gmail.com>"]

@@ -2,7 +2,7 @@
 
 Releases up to 0.8.0 are recorded in the comments above `version` in [Cargo.toml](Cargo.toml).
 
-## Unreleased
+## 0.8.1
 
 ### Fixed
 
