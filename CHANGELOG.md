@@ -2,6 +2,15 @@
 
 Releases up to 0.8.0 are recorded in the comments above `version` in [Cargo.toml](Cargo.toml).
 
+## Unreleased
+
+### Added
+
+- `ModuleTransport::invoke_with_limits` receives the caller's remaining time, allowing a
+  transport to enforce the end time. `ModuleSpace` refuses elapsed deadlines and deadlines
+  without an operational clock before dispatch. Existing transports use a compatible default
+  that does not enforce the limit; the module wire is unchanged (ledger #5735).
+
 ## 0.8.1
 
 ### Fixed
