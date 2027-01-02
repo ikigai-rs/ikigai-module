@@ -4,6 +4,8 @@ Releases up to 0.8.0 are recorded in the comments above `version` in [Cargo.toml
 
 ## Unreleased
 
+## 0.8.2
+
 ### Added
 
 - `ModuleTransport::invoke_with_limits` receives the caller's remaining time, allowing a
