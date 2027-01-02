@@ -1102,6 +1102,17 @@ impl ModuleAliases {
 // The transport seam.
 // ---------------------------------------------------------------------------
 
+/// Limits measured for a module invocation at the transport boundary.
+///
+/// `time_left` is measured immediately before calling the transport. A transport that
+/// enforces it must account for time spent starting and running the module.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InvocationLimits {
+    /// Remaining time until the caller's end time, or `None` if there is no end time.
+    pub time_left: Option<std::time::Duration>,
+}
+
 /// How a host reaches a module. The in-process impl ([`InProcessTransport`]) calls the
 /// module's endpoint directly; a Phase-2 impl (a second wasm instance, embedded
 /// wasmtime, or a socket) would marshal [`ModuleCall`]/[`ModuleReply`] and service the
@@ -1119,6 +1130,27 @@ pub trait ModuleTransport: Send + Sync {
         capability: &Capability,
         host: &dyn Issuer,
     ) -> Result<Representation>;
+
+    /// Invoke with the caller's remaining limits. The default calls [`invoke`](Self::invoke)
+    /// and does **not** enforce the end time. Transports that can stop execution should
+    /// override this method and enforce `limits.time_left` throughout the invocation.
+    /// Wrappers outside this crate must forward this method to their wrapped transport;
+    /// forwarding only `invoke` silently drops the limit.
+    ///
+    /// This crate's [`InProcessTransport`], [`LoopbackTransport`], and (on Unix)
+    /// [`UdsTransport`] do not enforce an end time after invocation starts. None of the
+    /// transports in this crate enforces it. The separate [`WasmModuleSpace`] session
+    /// transport also does not enforce an end time. The endpoint refuses an already elapsed end
+    /// time and a deadline without an operational clock before calling any transport.
+    async fn invoke_with_limits(
+        &self,
+        request: Request,
+        capability: &Capability,
+        host: &dyn Issuer,
+        _limits: InvocationLimits,
+    ) -> Result<Representation> {
+        self.invoke(request, capability, host).await
+    }
 
     /// The module's bound entries (for the host's `entries()` / the catalog), if it can
     /// enumerate. Default `None`.
@@ -2837,9 +2869,21 @@ impl Endpoint for ModuleEndpoint {
         if let Some(scope) = self.floor.unsatisfied(inv.capability) {
             return Err(self.floor.denial(scope, inv.request.target.as_str()));
         }
+        let time_left = inv.time_left_checked()?;
+        if time_left.is_some_and(|left| left.is_zero()) {
+            return Err(Error::Timeout(format!(
+                "the end time for {} has passed before the module could run",
+                inv.request.target
+            )));
+        }
         let bridge = HostBridge { inv };
         self.transport
-            .invoke(inv.request.clone(), inv.capability, &bridge)
+            .invoke_with_limits(
+                inv.request.clone(),
+                inv.capability,
+                &bridge,
+                InvocationLimits { time_left },
+            )
             .await
     }
 
@@ -2880,6 +2924,158 @@ mod tests {
     };
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Mutex;
+
+    #[test]
+    fn deadline_without_clock_is_refused_before_transport() {
+        struct Recording(Arc<AtomicU32>);
+        #[async_trait]
+        impl ModuleTransport for Recording {
+            async fn invoke(
+                &self,
+                _: Request,
+                _: &Capability,
+                _: &dyn Issuer,
+            ) -> Result<Representation> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(Representation::new(ReprType::new("text/plain"), Vec::new()))
+            }
+        }
+        let calls = Arc::new(AtomicU32::new(0));
+        let endpoint = ModuleEndpoint {
+            transport: Arc::new(Recording(Arc::clone(&calls))),
+            name: "test".into(),
+            describe: Description::new("test"),
+            floor: ModuleFloor::public(),
+        };
+        let request = Request::new(Verb::Source, Iri::parse("urn:test:deadline").unwrap());
+        let bindings = ikigai_core::Bindings::new();
+        let capability = Capability::root();
+        let detached = Invocation::detached(&request, &bindings, &capability);
+        let inv = detached.with_not_after(ikigai_core::Time::from_millis(100));
+        let result = block_on(endpoint.invoke(&inv));
+        assert!(
+            matches!(result, Err(Error::Unsupported { .. })),
+            "{result:?}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn transport_receives_limits_and_wrappers_forward_them() {
+        use ikigai_core::{Bindings, FixedClock, Time};
+        use std::time::Duration;
+
+        struct Recording(Arc<Mutex<Vec<Option<Duration>>>>);
+        #[async_trait]
+        impl ModuleTransport for Recording {
+            async fn invoke(
+                &self,
+                _: Request,
+                _: &Capability,
+                _: &dyn Issuer,
+            ) -> Result<Representation> {
+                panic!("the limit-aware method must be called")
+            }
+            async fn invoke_with_limits(
+                &self,
+                _: Request,
+                _: &Capability,
+                _: &dyn Issuer,
+                limits: InvocationLimits,
+            ) -> Result<Representation> {
+                self.0.lock().unwrap().push(limits.time_left);
+                Ok(Representation::new(
+                    ReprType::new("text/plain"),
+                    b"ok".to_vec(),
+                ))
+            }
+        }
+        struct Wrapper(Recording);
+        #[async_trait]
+        impl ModuleTransport for Wrapper {
+            async fn invoke(
+                &self,
+                request: Request,
+                capability: &Capability,
+                host: &dyn Issuer,
+            ) -> Result<Representation> {
+                self.0.invoke(request, capability, host).await
+            }
+            async fn invoke_with_limits(
+                &self,
+                request: Request,
+                capability: &Capability,
+                host: &dyn Issuer,
+                limits: InvocationLimits,
+            ) -> Result<Representation> {
+                self.0
+                    .invoke_with_limits(request, capability, host, limits)
+                    .await
+            }
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let endpoint = ModuleEndpoint {
+            transport: Arc::new(Wrapper(Recording(Arc::clone(&seen)))),
+            name: "test".into(),
+            describe: Description::new("test"),
+            floor: ModuleFloor::public(),
+        };
+        let request = Request::new(Verb::Source, Iri::parse("urn:test:deadline").unwrap());
+        let bindings = Bindings::new();
+        let capability = Capability::root();
+        let detached = Invocation::detached(&request, &bindings, &capability);
+        block_on(endpoint.invoke(&detached)).unwrap();
+        let clocked = detached.with_operational_clock(Arc::new(FixedClock::at(1000)));
+        let bounded = clocked.with_not_after(Time::from_millis(1500));
+        block_on(endpoint.invoke(&bounded)).unwrap();
+        let expired = clocked.with_not_after(Time::from_millis(999));
+        assert!(matches!(
+            block_on(endpoint.invoke(&expired)),
+            Err(Error::Timeout(_))
+        ));
+        let exactly_now = clocked.with_not_after(Time::from_millis(1000));
+        assert!(matches!(
+            block_on(endpoint.invoke(&exactly_now)),
+            Err(Error::Timeout(_))
+        ));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![None, Some(Duration::from_millis(500))]
+        );
+    }
+
+    #[test]
+    fn invoke_only_transport_still_answers() {
+        struct Legacy;
+        #[async_trait]
+        impl ModuleTransport for Legacy {
+            async fn invoke(
+                &self,
+                _: Request,
+                _: &Capability,
+                _: &dyn Issuer,
+            ) -> Result<Representation> {
+                Ok(Representation::new(
+                    ReprType::new("text/plain"),
+                    b"legacy".to_vec(),
+                ))
+            }
+        }
+        let endpoint = ModuleEndpoint {
+            transport: Arc::new(Legacy),
+            name: "test".into(),
+            describe: Description::new("test"),
+            floor: ModuleFloor::public(),
+        };
+        let request = Request::new(Verb::Source, Iri::parse("urn:test:legacy").unwrap());
+        let bindings = ikigai_core::Bindings::new();
+        let capability = Capability::root();
+        let detached = Invocation::detached(&request, &bindings, &capability);
+        assert_eq!(
+            block_on(endpoint.invoke(&detached)).unwrap().bytes,
+            b"legacy"
+        );
+    }
 
     // A tiny meta renderer so the test kernel can describe endpoints if asked.
     struct PlainRenderer;
